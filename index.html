@@ -20,6 +20,8 @@ video,audio{width:100%;margin-top:8px;border-radius:10px}
 video{max-height:60vh;background:#000}
 #error{color:var(--err);font-weight:600}
 p,li{color:var(--mute);overflow-wrap:anywhere}
+input[type=password],textarea{width:100%;font:16px/1.7 inherit;padding:10px;border:1px solid var(--mute);border-radius:10px;background:var(--bg);color:var(--ink);margin:6px 0}
+.btn:disabled{opacity:.5}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -30,7 +32,7 @@ p,li{color:var(--mute);overflow-wrap:anywhere}
 <section>
   <label class="btn" for="file">ជ្រើសរើសវីដេអូ ឬសំឡេង</label>
   <input id="file" type="file" accept="video/mp4,video/quicktime,audio/*,.mp4,.mov,.mp3,.m4a,.wav">
-  <p>MP4, MOV, MP3, M4A, WAV (មិនលើស 500MB)។ ឯកសារនៅក្នុងទូរស័ព្ទរបស់អ្នក មិនត្រូវបានផ្ញើទៅណាទេ។</p>
+  <p>MP4, MOV, MP3, M4A, WAV (មិនលើស 500MB)។ ការចាក់ Preview ធ្វើឡើងក្នុងទូរស័ព្ទរបស់អ្នក។</p>
   <progress id="bar" max="100" value="0" hidden></progress>
   <p id="status" role="status"></p>
   <p id="error" role="alert"></p>
@@ -39,13 +41,18 @@ p,li{color:var(--mute);overflow-wrap:anywhere}
 <section id="preview" hidden>
   <div id="player"></div>
   <p id="info"></p>
+  <label>Groq API Key<input id="key" type="password" autocomplete="off" placeholder="gsk_..."></label>
+  <label><input type="checkbox" id="keep"> ចងចាំ Key លើទូរស័ព្ទនេះ</label>
+  <p>ពេលចុចប៊ូតុងខាងក្រោម សំឡេងនឹងត្រូវផ្ញើទៅ Groq។</p>
+  <button class="btn" id="go">បម្លែងសំឡេងទៅអត្ថបទ</button>
   <button class="btn ghost" id="clear">លុបឯកសារចេញ</button>
 </section>
+
+<section id="result" hidden><strong>អត្ថបទដើម (អាចកែបាន)</strong><div id="segments"></div></section>
 
 <section>
   <strong>មុខងារដែលមិនទាន់មាន</strong>
   <ul>
-    <li>បម្លែងសំឡេងទៅអត្ថបទ</li>
     <li>បកប្រែជាខ្មែរ និងកែអត្ថបទ</li>
     <li>សំឡេង AI ខ្មែរ</li>
     <li>លាយសំឡេង និង Export</li>
@@ -56,10 +63,17 @@ p,li{color:var(--mute);overflow-wrap:anywhere}
 <script>
 const $ = id => document.getElementById(id);
 const MB = 1024 * 1024;
-let url = null, job = 0;
+let url = null, job = 0, current = null, seconds = 0, xhr = null;
+try { $('key').value = localStorage.getItem('groqKey') || ''; $('keep').checked = !!$('key').value; } catch {}
 
 function reset() {
   job++;
+  if (xhr) xhr.abort();
+  xhr = current = null;
+  seconds = 0;
+  $('go').disabled = false;
+  $('result').hidden = true;
+  $('segments').innerHTML = '';
   if (url) URL.revokeObjectURL(url);   // បញ្ចេញ RAM
   url = null;
   $('player').innerHTML = '';
@@ -104,6 +118,8 @@ $('file').onchange = async e => {
   media.playsInline = true;
   media.preload = 'metadata';
   media.onloadedmetadata = () => {
+    seconds = media.duration;
+    current = file;
     const s = Math.round(media.duration);
     $('info').textContent = file.name + ' | ' + (file.size / MB).toFixed(1) + 'MB | ' +
       Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -116,6 +132,95 @@ $('file').onchange = async e => {
   media.src = url;
   $('player').append(media);
   $('preview').hidden = false;
+};
+
+// ដកសំឡេងចេញជា WAV 16kHz mono ដើម្បីឱ្យឯកសារតូច
+async function toWav(file) {
+  const ctx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 16000);
+  const audio = await ctx.decodeAudioData(await file.arrayBuffer());
+  const n = audio.length, view = new DataView(new ArrayBuffer(44 + n * 2));
+  const text = (at, t) => [...t].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, 'RIFF'); view.setUint32(4, 36 + n * 2, true); text(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, audio.sampleRate, true); view.setUint32(28, audio.sampleRate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, n * 2, true);
+  const ch = [...Array(audio.numberOfChannels)].map((_, i) => audio.getChannelData(i));
+  for (let i = 0; i < n; i++) {
+    let v = 0;
+    for (const c of ch) v += c[i];
+    v = Math.max(-1, Math.min(1, v / ch.length));
+    view.setInt16(44 + i * 2, v * 32767, true);
+  }
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+function send(wav, key) {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append('file', wav, 'audio.wav');
+    form.append('model', 'whisper-large-v3');
+    form.append('response_format', 'verbose_json');
+    xhr = new XMLHttpRequest();
+    xhr.open('POST', 'https://api.groq.com/openai/v1/audio/transcriptions');
+    xhr.setRequestHeader('Authorization', 'Bearer ' + key);
+    xhr.upload.onprogress = e => {
+      const p = Math.round(e.loaded / e.total * 100);
+      $('bar').value = p;
+      $('status').textContent = p < 100 ? 'កំពុងផ្ញើ ' + p + '%' : 'កំពុងរង់ចាំ Groq...';
+    };
+    xhr.onload = () => {
+      if (xhr.status === 200) {
+        try { return resolve(JSON.parse(xhr.responseText)); } catch {}
+      }
+      const known = { 401: 'API Key មិនត្រឹមត្រូវ។', 413: 'សំឡេងធំពេក។', 429: 'អស់ចំណែក Free បណ្តោះអាសន្ន។ សូមរង់ចាំ។' };
+      reject(new Error(known[xhr.status] || 'Groq មានបញ្ហា (' + xhr.status + ')'));
+    };
+    xhr.onerror = () => reject(new Error('ភ្ជាប់ទៅ Groq មិនបាន។ ពិនិត្យអ៊ីនធឺណិត។'));
+    xhr.send(form);
+  });
+}
+
+$('go').onclick = async () => {
+  const key = $('key').value.trim(), id = job;
+  $('error').textContent = '';
+  const stop = m => { $('error').textContent = m; $('status').textContent = ''; $('bar').hidden = true; $('go').disabled = false; scrollTo(0, 0); };
+  if (!key) return stop('សូម Paste API Key សិន។');
+  if (!current) return stop('សូមរង់ចាំឯកសារផ្ទុកសិន។');
+  if (seconds > 720) return stop('ជំហាននេះទទួលត្រឹម 12 នាទី។');
+  try { $('keep').checked ? localStorage.setItem('groqKey', key) : localStorage.removeItem('groqKey'); } catch {}
+
+  $('go').disabled = true;
+  $('bar').hidden = false;
+  $('bar').removeAttribute('value');
+  $('status').textContent = 'កំពុងដកសំឡេង...';
+  scrollTo(0, 0);
+  let wav;
+  try { wav = await toWav(current); }
+  catch { if (id === job) stop('ដកសំឡេងមិនបាន។ ពិនិត្យថាវីដេអូមានសំឡេង ឬសាក MP4/M4A។'); return; }
+  if (id !== job) return;
+
+  try {
+    const data = await send(wav, key);
+    if (id !== job) return;
+    if (!data.segments?.length) return stop('រកមិនឃើញសំឡេងនិយាយ។');
+    const time = t => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+    $('segments').innerHTML = '';
+    for (const seg of data.segments) {
+      const label = document.createElement('label'), box = document.createElement('textarea');
+      label.textContent = time(seg.start) + ' - ' + time(seg.end);
+      box.rows = 2;
+      box.value = seg.text.trim();
+      label.append(box);
+      $('segments').append(label);
+    }
+    $('result').hidden = false;
+    $('bar').hidden = true;
+    $('go').disabled = false;
+    $('status').textContent = 'បានអត្ថបទ ' + data.segments.length + ' ឃ្លា។';
+    $('result').scrollIntoView();
+  } catch (e) {
+    if (id === job) stop(e.message);
+  }
 };
 </script>
 </body>
