@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Khmer AI Video Translator Studio</title>
+<style>
+:root{--bg:#f3f6fb;--card:#fff;--ink:#14213d;--mute:#56627a;--blue:#1f4fbf;--gold:#e9a820;--err:#b3261e;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1729;--card:#19233b;--ink:#eef2fa;--mute:#a8b3c9;--blue:#4c7cf0;--err:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.8 -apple-system,"Khmer Sangam MN",sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}
+main{max-width:560px;margin:auto}
+h1{font-size:1.5rem;line-height:1.4;margin:0;border-bottom:4px solid var(--gold);padding-bottom:12px}
+section{background:var(--card);border-radius:14px;padding:16px;margin-top:16px}
+.btn{display:block;width:100%;text-align:center;background:var(--blue);color:#fff;border:0;border-radius:12px;padding:14px;font:600 1.05rem inherit;cursor:pointer}
+.ghost{background:none;color:var(--err);margin-top:8px}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+progress{width:100%;height:12px;accent-color:var(--gold)}
+video,audio{width:100%;margin-top:8px;border-radius:10px}
+video{max-height:60vh;background:#000}
+#error{color:var(--err);font-weight:600}
+p,li{color:var(--mute);overflow-wrap:anywhere}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Khmer AI Video Translator Studio</h1>
+
+<section>
+  <label class="btn" for="file">ជ្រើសរើសវីដេអូ ឬសំឡេង</label>
+  <input id="file" type="file" accept="video/mp4,video/quicktime,audio/*,.mp4,.mov,.mp3,.m4a,.wav">
+  <p>MP4, MOV, MP3, M4A, WAV (មិនលើស 500MB)។ ឯកសារនៅក្នុងទូរស័ព្ទរបស់អ្នក មិនត្រូវបានផ្ញើទៅណាទេ។</p>
+  <progress id="bar" max="100" value="0" hidden></progress>
+  <p id="status" role="status"></p>
+  <p id="error" role="alert"></p>
+</section>
+
+<section id="preview" hidden>
+  <div id="player"></div>
+  <p id="info"></p>
+  <button class="btn ghost" id="clear">លុបឯកសារចេញ</button>
+</section>
+
+<section>
+  <strong>មុខងារដែលមិនទាន់មាន</strong>
+  <ul>
+    <li>បម្លែងសំឡេងទៅអត្ថបទ</li>
+    <li>បកប្រែជាខ្មែរ និងកែអត្ថបទ</li>
+    <li>សំឡេង AI ខ្មែរ</li>
+    <li>លាយសំឡេង និង Export</li>
+  </ul>
+</section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const MB = 1024 * 1024;
+let url = null, job = 0;
+
+function reset() {
+  job++;
+  if (url) URL.revokeObjectURL(url);   // បញ្ចេញ RAM
+  url = null;
+  $('player').innerHTML = '';
+  $('preview').hidden = $('bar').hidden = true;
+  $('status').textContent = $('error').textContent = '';
+}
+
+function fail(msg) { reset(); $('error').textContent = msg; }
+
+$('clear').onclick = reset;
+
+$('file').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  reset();
+  const id = job;
+
+  const isVideo = file.type.startsWith('video/') || /\.(mp4|mov)$/i.test(file.name);
+  const isAudio = file.type.startsWith('audio/') || /\.(mp3|m4a|wav)$/i.test(file.name);
+  if (!isVideo && !isAudio) return fail('ប្រភេទឯកសារនេះមិនគាំទ្រទេ។');
+  if (!file.size) return fail('ឯកសារនេះទទេ។');
+  if (file.size > 500 * MB) return fail('ឯកសារធំពេក។ សូមកាត់ឱ្យតូចជាង 500MB។');
+
+  // អានម្ដង 4MB ដើម្បីកុំឱ្យ iPhone អស់ RAM
+  $('bar').hidden = false;
+  try {
+    for (let pos = 0; pos < file.size; pos += 4 * MB) {
+      await file.slice(pos, pos + 4 * MB).arrayBuffer();
+      if (id !== job) return;
+      const pct = Math.min(100, Math.round((pos + 4 * MB) / file.size * 100));
+      $('bar').value = pct;
+      $('status').textContent = 'កំពុងពិនិត្យ ' + pct + '%';
+    }
+  } catch {
+    if (id === job) fail('អានឯកសារមិនបាន។ បើវានៅក្នុង iCloud សូមទាញយកមកទូរស័ព្ទសិន។');
+    return;
+  }
+
+  const media = document.createElement(isVideo ? 'video' : 'audio');
+  media.controls = true;
+  media.playsInline = true;
+  media.preload = 'metadata';
+  media.onloadedmetadata = () => {
+    const s = Math.round(media.duration);
+    $('info').textContent = file.name + ' | ' + (file.size / MB).toFixed(1) + 'MB | ' +
+      Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    $('status').textContent = file.size > 200 * MB
+      ? 'រួចរាល់។ ឯកសារធំ អាចធ្វើឱ្យជំហានបន្ទាប់យឺត។'
+      : 'រួចរាល់។';
+  };
+  media.onerror = () => fail('Browser មិនអាចចាក់ឯកសារនេះបានទេ។ សូមសាក MP4 (H.264)។');
+  url = URL.createObjectURL(file);
+  media.src = url;
+  $('player').append(media);
+  $('preview').hidden = false;
+};
+</script>
+</body>
+</html>
