@@ -54,9 +54,20 @@ input[type=password],textarea{width:100%;font:16px/1.7 inherit;padding:10px;bord
 <div id="segments"></div></section>
 
 <section>
+  <strong>សាកសំឡេងខ្មែរ</strong>
+  <label>Gemini API Key<input id="gkey" type="password" autocomplete="off"></label>
+  <textarea id="say" rows="3" lang="km">សួស្តី! ថ្ងៃនេះអ្នកសុខសប្បាយទេ?</textarea>
+  <p>ពេលចុច អត្ថបទនេះនឹងត្រូវផ្ញើទៅ Google។ Key ត្រូវបានចងចាំលើទូរស័ព្ទនេះ។</p>
+  <button class="btn voice" data-voice="Puck">សាកសំឡេងប្រុស</button><br>
+  <button class="btn voice" data-voice="Kore">សាកសំឡេងស្រី</button>
+  <p id="vStatus" role="status"></p>
+  <audio id="vPlayer" controls hidden></audio>
+</section>
+
+<section>
   <strong>មុខងារដែលមិនទាន់មាន</strong>
   <ul>
-    <li>សំឡេង AI ខ្មែរ</li>
+    <li>សំឡេង AI ខ្មែរតាមតួអង្គ និង Timing</li>
     <li>លាយសំឡេង និង Export</li>
   </ul>
 </section>
@@ -337,6 +348,53 @@ $('srt').onclick = () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 };
+
+try { $('gkey').value = localStorage.getItem('geminiKey') || ''; } catch {}
+let voiceUrl = null;
+
+async function speak(text, voice, key) {
+  const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent', {
+    method: 'POST',
+    headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+      }
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(res.status === 429 ? 'អស់ចំណែក Free បណ្តោះអាសន្ន' : res.status + ' ' + (data.error?.message || ''));
+  const audio = data.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData;
+  if (!audio) throw new Error('មិនមានសំឡេងត្រឡប់មក');
+  const bytes = Uint8Array.from(atob(audio.data), c => c.charCodeAt(0));
+  return new Blob([bytes], { type: 'audio/wav' });
+}
+
+document.querySelectorAll('.voice').forEach(button => {
+  button.onclick = async () => {
+    const key = $('gkey').value.trim(), text = $('say').value.trim();
+    const say = t => { $('vStatus').textContent = t; };
+    if (!key || !text) return say('សូមបញ្ចូល Key និងអត្ថបទ។');
+    try { localStorage.setItem('geminiKey', key); } catch {}
+    const all = document.querySelectorAll('.voice');
+    all.forEach(b => b.disabled = true);
+    $('vPlayer').hidden = true;
+    say('កំពុងបង្កើតសំឡេង...');
+    try {
+      const blob = await speak(text, button.dataset.voice, key);
+      if (voiceUrl) URL.revokeObjectURL(voiceUrl);
+      voiceUrl = URL.createObjectURL(blob);
+      $('vPlayer').src = voiceUrl;
+      $('vPlayer').hidden = false;
+      say('រួចរាល់។ ចុច Play ដើម្បីស្តាប់។');
+    } catch (e) {
+      say('មិនបាន៖ ' + e.message);
+    }
+    all.forEach(b => b.disabled = false);
+  };
+});
 </script>
 </body>
 </html>
