@@ -154,10 +154,23 @@ async function toWav(file) {
   return new Blob([view], { type: 'audio/wav' });
 }
 
+// វិធីបម្រុង៖ ចម្លងតែផ្លូវសំឡេងចេញពី MOV/MP4 (Mediabunny, open-source)
+async function toM4a(file) {
+  const M = await import('https://cdn.jsdelivr.net/npm/mediabunny@1.59.0/+esm');
+  const input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(file) });
+  if (!await input.getPrimaryAudioTrack()) throw new Error('វីដេអូនេះគ្មានផ្លូវសំឡេងទេ');
+  const output = new M.Output({ format: new M.Mp4OutputFormat(), target: new M.BufferTarget() });
+  const conv = await M.Conversion.init({ input, output, video: { discard: true } });
+  if (!conv.isValid) throw new Error('មិនគាំទ្រប្រភេទសំឡេងនេះ');
+  conv.onProgress = p => { $('bar').value = Math.round(p * 100); };
+  await conv.execute();
+  return new Blob([output.target.buffer], { type: 'audio/mp4' });
+}
+
 function send(wav, key) {
   return new Promise((resolve, reject) => {
     const form = new FormData();
-    form.append('file', wav, 'audio.wav');
+    form.append('file', wav, wav.type === 'audio/mp4' ? 'audio.m4a' : 'audio.wav');
     form.append('model', 'whisper-large-v3');
     form.append('response_format', 'verbose_json');
     xhr = new XMLHttpRequest();
@@ -195,8 +208,18 @@ $('go').onclick = async () => {
   $('status').textContent = 'កំពុងដកសំឡេង...';
   scrollTo(0, 0);
   let wav;
-  try { wav = await toWav(current); }
-  catch { if (id === job) stop('ដកសំឡេងមិនបាន។ ពិនិត្យថាវីដេអូមានសំឡេង ឬសាក MP4/M4A។'); return; }
+  try {
+    try { wav = await toWav(current); }
+    catch {
+      if (id !== job) return;
+      $('status').textContent = 'កំពុងសាកវិធីទី២...';
+      wav = await toM4a(current);
+    }
+    if (wav.size > 25 * MB) throw new Error('សំឡេងលើស 25MB');
+  } catch (e) {
+    if (id === job) stop('ដកសំឡេងមិនបាន៖ ' + e.message);
+    return;
+  }
   if (id !== job) return;
 
   try {
