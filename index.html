@@ -48,12 +48,14 @@ input[type=password],textarea{width:100%;font:16px/1.7 inherit;padding:10px;bord
   <button class="btn ghost" id="clear">លុបឯកសារចេញ</button>
 </section>
 
-<section id="result" hidden><strong>អត្ថបទដើម (អាចកែបាន)</strong><div id="segments"></div></section>
+<section id="result" hidden><strong>អត្ថបទដើម (អាចកែបាន)</strong><div id="segments"></div>
+<button class="btn" id="tr">បកប្រែជាខ្មែរ</button>
+<p id="trStatus" role="status"></p>
+<button class="btn" id="srt" hidden>Download SRT ខ្មែរ</button></section>
 
 <section>
   <strong>មុខងារដែលមិនទាន់មាន</strong>
   <ul>
-    <li>បកប្រែជាខ្មែរ និងកែអត្ថបទ</li>
     <li>សំឡេង AI ខ្មែរ</li>
     <li>លាយសំឡេង និង Export</li>
   </ul>
@@ -73,6 +75,9 @@ function reset() {
   seconds = 0;
   $('go').disabled = false;
   $('result').hidden = true;
+  $('tr').disabled = false;
+  $('srt').hidden = true;
+  $('trStatus').textContent = '';
   $('segments').innerHTML = '';
   if (url) URL.revokeObjectURL(url);   // បញ្ចេញ RAM
   url = null;
@@ -233,10 +238,15 @@ $('go').onclick = async () => {
       label.textContent = time(seg.start) + ' - ' + time(seg.end);
       box.rows = 2;
       box.value = seg.text.trim();
+      box.className = 'src';
+      box.dataset.start = seg.start;
+      box.dataset.end = seg.end;
       label.append(box);
       $('segments').append(label);
     }
     $('result').hidden = false;
+    $('srt').hidden = true;
+    $('trStatus').textContent = '';
     $('bar').hidden = true;
     $('go').disabled = false;
     $('status').textContent = 'បានអត្ថបទ ' + data.segments.length + ' ឃ្លា។';
@@ -244,6 +254,88 @@ $('go').onclick = async () => {
   } catch (e) {
     if (id === job) stop(e.message);
   }
+};
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+async function askGroq(lines, key) {
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'openai/gpt-oss-120b',
+      reasoning_effort: 'low',
+      max_completion_tokens: 4000,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: 'You translate film dialogue into natural spoken Khmer. Keep the meaning, tone and names consistent. Input is a JSON object of id to line. Reply with a JSON object with exactly the same ids and Khmer translations only.' },
+        { role: 'user', content: JSON.stringify(lines) }
+      ]
+    })
+  });
+  if (!res.ok) {
+    const e = new Error(res.status === 401 ? 'API Key មិនត្រឹមត្រូវ' : 'Groq error ' + res.status);
+    e.status = res.status;
+    throw e;
+  }
+  const data = await res.json();
+  return JSON.parse(data.choices[0].message.content);
+}
+
+$('tr').onclick = async () => {
+  const key = $('key').value.trim(), id = job;
+  const say = t => { $('trStatus').textContent = t; };
+  if (!key) return say('សូម Paste API Key សិន។');
+  const all = [...document.querySelectorAll('textarea.src')];
+  const todo = all.filter(b => !b.km || !b.km.value.trim());
+  $('tr').disabled = $('go').disabled = true;
+  try {
+    for (let i = 0; i < todo.length; i += 25) {
+      const part = todo.slice(i, i + 25);
+      const lines = Object.fromEntries(part.map((b, n) => [n + 1, b.value]));
+      say('កំពុងបកប្រែ ' + i + '/' + todo.length);
+      let out;
+      for (let attempt = 1; !out; attempt++) {
+        try { out = await askGroq(lines, key); }
+        catch (e) {
+          if (e.status === 401 || attempt === 4) throw e;
+          say('រង់ចាំដែនកំណត់ Free ' + i + '/' + todo.length);
+          await wait(e.status === 429 ? 45000 : 3000);
+        }
+        if (id !== job) return;
+      }
+      part.forEach((b, n) => {
+        if (!b.km) {
+          b.km = document.createElement('textarea');
+          b.km.rows = 3;
+          b.km.lang = 'km';
+          b.km.setAttribute('aria-label', 'ខ្មែរ');
+          b.after(b.km);
+        }
+        b.km.value = out[n + 1] || '';
+      });
+    }
+    const missing = all.filter(b => !b.km || !b.km.value.trim()).length;
+    say(missing ? 'នៅខ្វះ ' + missing + ' ឃ្លា សូមចុចបកប្រែម្តងទៀត។' : 'បកប្រែរួចរាល់។ សូមពិនិត្យ និងកែ។');
+  } catch (e) {
+    if (id === job) say('បកប្រែមិនបាន៖ ' + e.message + '។ ចុចម្តងទៀតដើម្បីបន្ត។');
+  }
+  if (id !== job) return;
+  $('tr').disabled = $('go').disabled = false;
+  $('srt').hidden = !all.some(b => b.km);
+};
+
+$('srt').onclick = () => {
+  const stamp = t => new Date(Math.round(t * 1000)).toISOString().slice(11, 23).replace('.', ',');
+  const text = [...document.querySelectorAll('textarea.src')]
+    .filter(b => b.km && b.km.value.trim())
+    .map((b, i) => (i + 1) + '\n' + stamp(+b.dataset.start) + ' --> ' + stamp(+b.dataset.end) + '\n' + b.km.value.trim() + '\n')
+    .join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/x-subrip' }));
+  a.download = 'khmer.srt';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 };
 </script>
 </body>
